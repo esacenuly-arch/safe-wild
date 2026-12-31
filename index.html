@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#04141f">
+<title>Safe-Wild</title>
+<meta name="description" content="ИИ-система наблюдения, которая защищает животных в зоопарках и дикой природе.">
+<link rel="icon" href="assets/logo.svg">
+<link rel="stylesheet" href="css/style.css">
+<script type="module" src="js/scene.js"></script>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M5.5 10v10h13V10M10 20v-6h4v6"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="6.5" width="12.5" height="11" rx="2.5"/><path d="m15.500 11 5.500-3v8l-5.500-3"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M12 21s-7-6.200-7-11.500a7 7 0 0 1 14 0C19 14.800 12 21 12 21Z"/><circle cx="12" cy="9.500" r="2.500"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM10 21h4M12 5V3"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4 2.500 20h19ZM12 10v5M12 17.500v.1"/></symbol>
+</svg>
+
+<section id="login">
+  <div class="story">
+    <div class="brand"><img src="assets/logo.svg" alt=""><span>Safe-<b>Wild</b></span></div>
+    <div><h1>Природа в надёжных руках</h1><p>Камера замечает, когда животному вредят, и сразу поднимает тревогу.</p></div>
+  </div>
+  <form id="signup">
+    <h2>Регистрация</h2>
+    <div class="pair"><label>Имя<input name="first" autocomplete="given-name" required></label><label>Фамилия<input name="last" autocomplete="family-name" required></label></div>
+    <label>Номер телефона<input name="phone" type="tel" autocomplete="tel" placeholder="+7 700 000 00 00" pattern="[0-9+\(\)\s\-]{7,20}" title="Только цифры, пробелы, скобки, плюс и дефис" required></label>
+    <label>Почта<input name="mail" type="email" autocomplete="email" required></label>
+    <label>Организация<input name="org" autocomplete="organization" required></label>
+    <button class="btn main">Войти</button>
+    <small>Эти данные никуда не отправляются и исчезнут, когда вы закроете страницу.</small>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <div id="scene" aria-hidden="true"><i></i><i></i></div>
+  <aside id="side">
+    <div class="brand"><img src="assets/logo.svg" alt="" width="44"><span>Safe-<b>Wild</b></span></div>
+    <nav aria-label="Разделы">
+      <button data-go="home"><svg class="icon"><use href="#i-home"/></svg>Главная</button>
+      <button data-go="cameras"><svg class="icon"><use href="#i-cam"/></svg>Камеры</button>
+      <button data-go="map"><svg class="icon"><use href="#i-map"/></svg>Карта</button>
+      <button data-go="notices"><svg class="icon"><use href="#i-bell"/></svg>Уведомления<span class="count" id="unread" hidden></span></button>
+      <button data-go="settings"><svg class="icon"><use href="#i-gear"/></svg>Настройки</button>
+    </nav>
+  </aside>
+  <main id="content">
+    <div id="top"><div class="brand"><img src="assets/logo.svg" alt=""><span>Safe-<b>Wild</b></span></div><p id="calm" class="wait" role="status">ИИ загружается</p><p id="who"></p></div>
+
+    <section class="page" id="home">
+      <div id="hero">
+        <div class="text"><h1>Природа в надёжных руках</h1><p>Safe-Wild следит за животными и предупреждает, когда им вредят.</p><div class="acts"><button class="btn main" data-qr>Подключить телефон</button><button class="btn" data-self>Веб-камера</button></div></div>
+        <div id="live"><canvas hidden></canvas><div class="empty"><p>Подключите телефон или откройте видео, и картинка появится здесь.</p></div><span id="liveName" hidden></span><p class="legend"><span style="--c:var(--visitor)">Посетители <b data-count="visitor">0</b></span><span style="--c:var(--staff)">Сотрудники <b data-count="staff">0</b></span><span style="--c:var(--mist)">Животные <b data-count="animal">0</b></span><span style="--c:var(--violation)">Нарушители <b data-count="violation">0</b></span></p></div>
+      </div>
+      <div id="below">
+        <div><div class="sec"><h2>Последние уведомления</h2><button class="link" data-go="notices">Все уведомления</button></div><div class="panel"><ul class="events" id="recent"></ul><p class="empty" id="recentEmpty">Нарушений пока нет.</p></div></div>
+        <div><div class="sec"><h2>Карта камер</h2><button class="link" data-go="map">Открыть карту</button></div><div class="map"></div></div>
+      </div>
+    </section>
+
+    <section class="page" id="cameras">
+      <div class="head"><h1>Камеры</h1><button class="btn main" data-qr>Подключить телефон</button><button class="btn" data-file>Открыть видео</button><button class="btn" data-self>Веб-камера</button><input type="file" id="file" accept="video/*" hidden></div>
+      <div id="grid"></div>
+      <div class="empty" id="noCams"><h2>Камер пока нет</h2><p>Подключите до двух телефонов по QR-коду или откройте готовое видео. ИИ начнёт следить сразу.</p></div>
+      <p class="legend"><span style="--c:var(--visitor)">Посетители <b data-count="visitor">0</b></span><span style="--c:var(--staff)">Сотрудники <b data-count="staff">0</b></span><span style="--c:var(--mist)">Животные <b data-count="animal">0</b></span><span style="--c:var(--violation)">Нарушители <b data-count="violation">0</b></span></p>
+    </section>
+
+    <section class="page" id="map"><div class="head"><h1>Карта</h1></div><div class="map"><p class="note">Карта пока нарисованная, места камер примерные.</p></div></section>
+
+    <section class="page" id="notices"><div class="head"><h1>Уведомления</h1><button class="btn" id="clear">Очистить список</button></div><div class="panel"><ul class="events" id="all"></ul><p class="empty" id="allEmpty">Нарушений пока нет. Когда ИИ заметит удар, бросок, запрещённую еду или проход за ограждение, здесь появится снимок.</p></div></section>
+
+    <section class="page" id="settings"><div class="head"><h1>Настройки</h1></div>
+      <form onsubmit="return false">
+        <label class="row"><span>Звук тревоги</span><input type="checkbox" id="sound" checked></label>
+        <div class="row"><span>Проверка звука<small>Включите колонки перед показом</small></span><button class="btn" type="button" id="testSound">Включить сирену</button></div>
+        <label class="row"><span>Цвет жилета сотрудника</span><select id="vest"><option value="lime">Лимонный</option><option value="orange">Оранжевый</option></select></label>
+        <label class="row"><span>Чувствительность к ударам<small id="sensText">Обычная</small></span><input type="range" id="sens" min="0.6" max="1.6" step="0.1" value="1"></label>
+        <label class="row"><span>Показывать точки рук и ног</span><input type="checkbox" id="points"></label>
+      </form></section>
+  </main>
+</div>
+
+<dialog id="qrBox" aria-labelledby="qrTitle"><h2 id="qrTitle">Наведите камеру телефона</h2><p>Откройте ссылку и нажмите «Включить камеру». Можно подключить два телефона.</p><div id="qr">Готовим код</div><p id="localWarning" hidden>Сайт открыт с этого компьютера, телефон его не увидит. Для подключения нужна опубликованная ссылка.</p><div class="acts"><button class="btn" id="copy">Скопировать ссылку</button><button class="btn main" id="closeQr">Закрыть</button></div></dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

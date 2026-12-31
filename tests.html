@@ -1,0 +1,42 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Проверка правил Safe-Wild</title>
+<style>body{font:18px/1.6 system-ui;margin:2rem;background:#06202d;color:#e6f0f2}.ok{color:#3ddc97}.bad{color:#ff6b78}</style>
+<h1>Проверка правил</h1><ol id="out"></ol><p id="sum"></p>
+<script type="module">
+import { Watcher } from './js/rules.js';
+// Человек ростом 400 стоит слева, мишка сидит справа.
+const bear = { label: 'мишка', box: { x: 500, y: 300, w: 120, h: 120 } };
+const man = (o = {}) => ({ box: { x: 200, y: 50, w: 150, h: 400 }, hands: [{ x: 330, y: 250 }, null], feet: [null, null], vest: false, ...o });
+const thing = (x, y, label = 'бутылка', forbidden = true) => ({ label, forbidden, box: { x: x - 15, y: y - 15, w: 30, h: 30 } });
+// frames: n кадров по 100 мс, каждый кадр описывает функция f(i)
+function play(n, f) {
+  const w = new Watcher(), types = [];
+  for (let i = 0; i < n; i++) types.push(...w.update({ people: [man()], animals: [bear], items: [], fence: null, ...f(i) }, 1000 + i * 100).map((e) => e.type));
+  return { w, types: types.join(), status: w.people[0] && w.status(w.people[0], 1000 + (n - 1) * 100) };
+}
+const lerp = (a, b, k) => a + (b - a) * Math.min(1, Math.max(0, k));
+const reach = (frames) => (i) => ({ people: [man({ hands: [{ x: lerp(330, 540, i / frames), y: lerp(250, 340, i / frames) }, null] })] });
+const T = {
+  'Человек просто стоит: зелёный': () => { const r = play(10, () => ({})); return r.types === '' && r.status === 'visitor'; },
+  'Человек в жилете: жёлтый': () => play(10, () => ({ people: [man({ vest: true })] })).status === 'staff',
+  'Быстрая рука в животное: удар': () => play(8, reach(2)).types === 'strike',
+  'Медленно гладит: не удар': () => play(25, reach(18)).types === '',
+  'Удар мимо животного: не удар': () => play(8, (i) => ({ people: [man({ hands: [{ x: 330 - i * 60, y: 250 }, null] })] })).types === '',
+  'Удар, когда животное заслонили': () => play(8, (i) => ({ ...reach(2)(i - 3), animals: i < 3 ? [bear] : [] })).types === 'strike',
+  'Трясётся телефон: не удар': () => play(12, (i) => { const d = i % 2 ? 90 : 0; const m = man({ hands: [{ x: 540 + d, y: 340 }, null] }); m.box.x += d; return { people: [m], animals: [{ ...bear, box: { ...bear.box, x: 500 + d } }] }; }).types === '',
+  'Бутылка в руке далеко: не нарушение': () => play(10, () => ({ animals: [{ ...bear, box: { ...bear.box, x: 900 } }], items: [thing(330, 250)] })).types === '',
+  'Бутылка в руке у животного: нарушение': () => play(10, () => ({ people: [man({ hands: [{ x: 470, y: 330 }, null] })], items: [thing(470, 330)] })).types === 'item',
+  'Сотрудник кормит: можно': () => play(20, (i) => ({ people: [man({ vest: true, hands: [{ x: 470, y: 330 }, null] })], items: i > 9 ? [thing(470, 330)] : [] })).types === '',
+  'Сотрудник бьёт: тоже нарушение': () => play(20, (i) => ({ people: [man({ vest: true, hands: reach(2)(i - 10).people[0].hands })] })).types === 'strike',
+  'Предмет вылетел из руки в животное: бросок': () => play(8, (i) => ({ items: [i < 4 ? thing(330, 250, 'мяч', false) : thing(lerp(330, 550, (i - 3) / 3), 300, 'мяч', false)] })).types === 'throw',
+  'Предмет уронили под ноги: не бросок': () => play(8, (i) => ({ items: [i < 4 ? thing(330, 250, 'мяч', false) : thing(330, 440, 'мяч', false)] })).types === '',
+  'Зашёл за ограждение: нарушение': () => play(6, () => ({ fence: { x: 180, y: 400, w: 200, h: 100 } })).types === 'intrusion',
+  'Сотрудник за ограждением: можно': () => play(20, (i) => ({ people: [man({ vest: true })], fence: i > 9 ? { x: 180, y: 400, w: 200, h: 100 } : null })).types === '',
+  'Через 5 секунд снова зелёный': () => play(70, reach(2)).status === 'visitor',
+};
+let good = 0;
+for (const [name, f] of Object.entries(T)) {
+  let ok = false, err = ''; try { ok = f(); } catch (e) { err = ' ' + e.message; }
+  good += ok; const li = document.createElement('li'); li.className = ok ? 'ok' : 'bad'; li.textContent = (ok ? 'Верно. ' : 'ОШИБКА. ') + name + err; out.append(li);
+}
+sum.textContent = `Пройдено ${good} из ${Object.keys(T).length}`;
+</script></html>

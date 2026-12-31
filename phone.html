@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Камера Safe-Wild</title>
+<link rel="icon" href="assets/logo.svg">
+<link rel="stylesheet" href="css/fonts.css">
+<link rel="stylesheet" href="css/phone.css">
+<meta name="theme-color" content="#04141f">
+<script type="module" src="js/scene.js"></script>
+</head>
+<body>
+<video id="preview" autoplay muted playsinline></video>
+<main id="intro">
+  <img src="assets/logo.svg" alt="" width="120" height="120">
+  <h1>Этот телефон станет камерой</h1>
+  <p>Видео пойдёт на компьютер, где открыт Safe-Wild. Запись не ведётся.</p>
+  <button id="start">Включить камеру</button>
+  <p id="problem" role="alert"></p>
+</main>
+<footer id="bar" hidden>
+  <p id="state" role="status">Подключаемся</p>
+  <button id="flip">Другая камера</button>
+</footer>
+<div id="alarm" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const line = location.hash.slice(1);
+const key = crypto.randomUUID?.() ?? String(Math.random());
+let stream, facing = 'environment', peer, call, timer, alarmTimer;
+
+const camera = () => navigator.mediaDevices.getUserMedia({
+  audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+});
+const problem = (text) => { $('problem').textContent = text; };
+
+if (!line) problem('Ссылка неполная. Отсканируйте QR-код с сайта ещё раз.');
+
+$('start').onclick = async () => {
+  if (!line) return;
+  if (!navigator.mediaDevices) return problem('Камера работает только по адресу https. Откройте сайт по опубликованной ссылке.');
+  try { stream = await camera(); }
+  catch (e) {
+    return problem(e.name === 'NotAllowedError'
+      ? 'Доступ к камере запрещён. Разрешите его в настройках браузера и обновите страницу.'
+      : 'Камера не включилась. Закройте другие приложения с камерой и попробуйте снова.');
+  }
+  $('preview').srcObject = stream;
+  $('intro').hidden = true; $('bar').hidden = false;
+  stayAwake(); connect();
+};
+
+function connect() {
+  clearTimeout(timer);
+  peer?.destroy();
+  $('state').textContent = 'Подключаемся';
+  const p = peer = new Peer();
+  const again = (text = 'Связь пропала, подключаемся снова') => {
+    if (p !== peer) return;
+    $('state').textContent = text;
+    clearTimeout(timer); timer = setTimeout(connect, 4000);
+  };
+  timer = setTimeout(again, 15000); // не ответили за 15 секунд
+  p.on('error', () => again());
+  p.on('open', () => {
+    const conn = p.connect(line, { metadata: { key }, reliable: true });
+    conn.on('close', () => again());
+    conn.on('data', (m) => {
+      if (m.type === 'full') again('Уже подключены два телефона. Ждём свободное место');
+      if (m.type === 'ok') {
+        clearTimeout(timer);
+        call = p.call(line, stream, { metadata: { key } });
+        $('state').textContent = `${m.name} на связи`;
+      }
+      if (m.type === 'bye') {
+        clearTimeout(timer); peer = null; p.destroy();
+        stream.getTracks().forEach((t) => t.stop());
+        $('bar').hidden = true; $('intro').hidden = false; $('preview').srcObject = null;
+        problem('Камеру отключили на компьютере. Чтобы вернуться, включите её снова.');
+      }
+      if (m.type === 'alarm') {
+        $('alarm').textContent = m.text; $('alarm').hidden = false;
+        clearTimeout(alarmTimer); alarmTimer = setTimeout(() => { $('alarm').hidden = true; }, 3000);
+      }
+    });
+  });
+}
+
+$('flip').onclick = async () => {
+  const before = facing;
+  facing = facing === 'environment' ? 'user' : 'environment';
+  stream.getTracks().forEach((t) => t.stop()); // iPhone не даёт включить две камеры сразу
+  try { stream = await camera(); } catch {
+    facing = before;
+    try { stream = await camera(); } catch { $('state').textContent = 'Камера выключилась. Обновите страницу.'; return; }
+  }
+  $('preview').srcObject = stream;
+  call?.peerConnection?.getSenders().find((s) => s.track?.kind === 'video')?.replaceTrack(stream.getVideoTracks()[0]);
+};
+
+async function stayAwake() { try { await navigator.wakeLock.request('screen'); } catch { /* не поддерживается */ } }
+document.addEventListener('visibilitychange', () => { if (stream && !document.hidden) stayAwake(); });
+</script>
+</body>
+</html>
