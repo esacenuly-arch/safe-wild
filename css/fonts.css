@@ -1,0 +1,14 @@
+@import url('https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=Jost:wght@500&family=Philosopher:wght@400;700&display=swap');
+:root{
+  --night:#04141f; --deep:#072432; --pine:#0d3444; --teal:#2d6c7a; --mist:#8fc6ce; --snow:#e9f3f4; --gold:#ecc272;
+  --visitor:#3ddc97; --staff:#ffd52e; --violation:#ff3b4e;
+  --line:rgba(143,198,206,.22);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font:16px/1.5 'Golos Text',system-ui,sans-serif;color:var(--snow);background:var(--night)}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+h1,h2{font-family:Philosopher,Georgia,serif;font-weight:700;line-height:1.15;margin:0;text-wrap:balance}
+p{margin:0}
