@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Слова для ИИ</title>
+<style>body{font:18px/1.5 system-ui;max-width:40rem;margin:3rem auto;padding:0 1rem}</style>
+<h1>Слова для ИИ</h1>
+<p>Нужно, только если вы поменяли список слов в <code>js/animals.js</code>. Скачайте файл и положите его в папку <code>assets</code>.</p>
+<p id="out">Считаю. Загрузка около 250 МБ, подождите.</p>
+<script type="module">
+import { AutoTokenizer, CLIPTextModelWithProjection } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0';
+import { WORDS } from './js/animals.js';
+const out = document.getElementById('out'), id = 'Xenova/mobileclip_s2';
+try {
+  const read = await AutoTokenizer.from_pretrained(id), model = await CLIPTextModelWithProjection.from_pretrained(id, { dtype: 'fp32' });
+  const { text_embeds: t } = await model(read(WORDS.map(([w]) => `a photo of ${w}`), { padding: 'max_length', truncation: true }));
+  const n = t.dims[1], data = new Float32Array(t.data);
+  for (let i = 0; i < data.length; i += n) { const len = Math.hypot(...data.subarray(i, i + n)); for (let k = i; k < i + n; k++) data[k] /= len; }
+  window.names = data;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data])); a.download = 'names.bin'; a.textContent = `Скачать names.bin (${WORDS.length} слов)`;
+  out.replaceChildren(a);
+} catch (e) { out.textContent = 'Не получилось: ' + e.message; }
+</script>
+</html>
