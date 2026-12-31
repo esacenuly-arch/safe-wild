@@ -16,7 +16,10 @@ export const VIOLATIONS = {
 // Скорость и расстояние измеряем в «ростах человека»: так правило работает и вблизи, и вдали.
 export const LIMITS = {
   strikeSpeed: 1.6,    // быстрее этого (ростов в секунду) рука считается бьющей
-  strikeDistance: 0.15, // рука должна пройти хотя бы столько ростов
+  strikeDistance: 0.2, // рука должна пройти хотя бы столько ростов
+  kickSpeed: 3,        // нога при обычной ходьбе тоже быстрая, поэтому порог выше
+  kickDistance: 0.35,
+  touchTime: 700,      // рука лежит на животном столько миллисекунд — это касание
   handReach: 0.22,     // предмет ближе этого к кисти считается «в руке»
   zoneMargin: 0.5,     // насколько опасная зона шире самого животного
   throwDistance: 0.45, // сколько ростов должен пролететь предмет
@@ -41,6 +44,13 @@ export function overlap(a, b) {
   const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
   if (w <= 0 || h <= 0) return 0;
   return (w * h) / (a.w * a.h + b.w * b.h - w * h);
+}
+
+// Какая часть рамки b лежит внутри рамки a.
+export function covered(a, b) {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w <= 0 || h <= 0 ? 0 : (w * h) / (b.w * b.h);
 }
 
 // Один наблюдатель на одну камеру. Он помнит, что было в прошлых кадрах.
@@ -69,6 +79,7 @@ export class Watcher {
     for (const person of this.people) {
       if (person.seenAt !== time) continue;
       if (this.#isStriking(person, time)) alarm(person, 'strike');
+      person.touching = this.#isTouching(person, time);
       // Сотруднику по работе можно заходить к животным.
       if (seen.fence && !person.staff && this.#isIntruding(person, seen.fence, time)) alarm(person, 'intrusion');
     }
@@ -79,6 +90,13 @@ export class Watcher {
   status(person, time) {
     if (time < person.alarmUntil) return 'violation';
     return person.staff ? 'staff' : 'visitor';
+  }
+
+  // Нажали на человека мышкой: меняем посетителя на сотрудника и обратно. Возвращает этого человека.
+  toggleStaff(point) {
+    const hit = this.people.filter((p) => inside(point, p.box)).sort((a, b) => a.box.w * a.box.h - b.box.w * b.box.h)[0];
+    if (hit) hit.staff = hit.byHand = !hit.staff;
+    return hit;
   }
 
   #rememberAnimals(found, time) {
@@ -116,33 +134,57 @@ export class Watcher {
       best.seenAt = time;
       // Жилет проверяем по нескольким кадрам, чтобы рамка не мигала.
       best.vest = best.vest * 0.8 + (f.vest ? 0.2 : 0);
-      if (best.vest > 0.6) best.staff = true;
-      if (best.vest < 0.3) best.staff = false;
-      best.limbs.push({ time, points: [f.hands[0], f.hands[1], f.feet[0], f.feet[1]] });
-      best.limbs = best.limbs.filter((l) => time - l.time < 600);
+      if (best.byHand === undefined) {
+        if (best.vest > 0.6) best.staff = true;
+        if (best.vest < 0.3) best.staff = false;
+      }
+      best.outfit = f.outfit;
+      best.torso = f.torso;
+      best.limbs.push({ time, torso: f.torso, points: [f.hands[0], f.hands[1], f.feet[0], f.feet[1]] });
+      best.limbs = best.limbs.filter((l) => time - l.time < 1200);
     }
     this.people = this.people.filter((p) => time - p.seenAt < LIMITS.memory);
   }
 
-  // УДАР: рука или нога быстро движется и попадает в животное.
+  // УДАР: рука резко выброшена В СТОРОНУ животного и попала в него.
+  // Движение считаем относительно туловища. Человек просто идёт мимо — руки идут вместе с ним, и это не удар.
   #isStriking(person, time) {
     const now = person.limbs.at(-1);
+    if (!now.torso) return false;
     for (const animal of this.animals) {
-      const target = expand(animal.box, 0.08);
+      const target = expand(animal.box, 0.05), goal = center(animal.box);
       for (let i = 0; i < 4; i++) {
-        const p = now.points[i];
-        if (!p || !inside(p, target)) continue;
-        for (const before of person.limbs) {
-          const dt = time - before.time;
-          const q = before.points[i];
-          if (!q || dt < 60 || dt > 400) continue;
-          // Считаем движение относительно животного: если трясётся телефон, это не удар.
-          const move = distance(minus(p, animalAt(animal, time)), minus(q, animalAt(animal, before.time))) / person.box.h;
-          if (move > LIMITS.strikeDistance && move / (dt / 1000) > LIMITS.strikeSpeed / this.sensitivity) return true;
+        const kick = i > 1, p = now.points[i];
+        if (!p || !inside(p, target) || (!kick && !isReaching(p, now.torso, person.box.h))) continue;
+        // Путь этой руки за последние 0,4 секунды.
+        const path = person.limbs.filter((l) => time - l.time <= 400 && l.points[i] && l.torso && Math.abs(Math.log(l.torso.h / now.torso.h)) < 0.35)
+          .map((l) => ({ time: l.time, ...minus(l.points[i], center(l.torso)) }));
+        const end = path.at(-1);
+        for (let k = 0; k < path.length - 2; k++) { // нужно минимум 3 точки: один скачок бывает ошибкой ИИ
+          const start = path[k], dt = (time - start.time) / 1000, h = person.box.h;
+          const move = distance(start, end) / h;
+          if (dt < 0.06 || move < (kick ? LIMITS.kickDistance : LIMITS.strikeDistance)) continue;
+          if (move / dt < (kick ? LIMITS.kickSpeed : LIMITS.strikeSpeed) / this.sensitivity) continue;
+          const steps = path.slice(k + 1).map((q, j) => distance(q, path[k + j]) / h);
+          const straight = steps.reduce((a, b) => a + b, 0) < move * 1.35; // не дрожит туда-сюда
+          const smooth = Math.max(...steps) < move * 0.92;                 // не прыгнула за один кадр
+          // Летит ли рука именно к животному?
+          const toGoal = minus(goal, { x: start.x + center(now.torso).x, y: start.y + center(now.torso).y });
+          const way = minus(end, start);
+          const aimed = (toGoal.x * way.x + toGoal.y * way.y) / (Math.hypot(toGoal.x, toGoal.y) * Math.hypot(way.x, way.y) || 1) > 0.6;
+          if (straight && smooth && aimed) return true;
         }
       }
     }
     return false;
+  }
+
+  // КАСАНИЕ: вытянутая рука спокойно лежит на животном. Это не нарушение, сирены нет.
+  #isTouching(person, time) {
+    const recent = person.limbs.filter((l) => time - l.time <= LIMITS.touchTime);
+    if (person.limbs[0].time > time - LIMITS.touchTime || recent.length < 4) return false;
+    return this.animals.some((a) => [0, 1].some((i) =>
+      recent.filter((l) => l.torso && l.points[i] && inside(l.points[i], a.box) && isReaching(l.points[i], l.torso, person.box.h)).length >= recent.length * 0.8));
   }
 
   // ПРОНИКНОВЕНИЕ: ноги человека внутри нарисованного ограждения.
@@ -190,6 +232,12 @@ export class Watcher {
     }
     return best;
   }
+}
+
+// Рука вытянута в сторону, поднята или опущена к животному, а не висит вдоль тела и не за спиной.
+function isReaching(hand, torso, height) {
+  const side = Math.max(torso.x - hand.x, hand.x - (torso.x + torso.w));
+  return side > height * 0.1 || hand.y > torso.y + torso.h + height * 0.15 || hand.y < torso.y;
 }
 
 // Животное то же самое, если его рамка сместилась не больше чем на свой размер.

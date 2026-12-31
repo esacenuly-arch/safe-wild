@@ -1,5 +1,6 @@
 // Одна КАМЕРА на экране: видео, рамки поверх него и кнопки.
 import { Watcher, VIOLATIONS } from './rules.js';
+import { findObjects, findBodies } from './detector.js';
 
 const COLORS = { visitor: '#3ddc97', staff: '#ffd52e', violation: '#ff3b4e' };
 const NAMES = { visitor: 'Посетитель', staff: 'Сотрудник' };
@@ -8,7 +9,8 @@ export class Camera {
   constructor(name, { file = false, onRemove }) {
     this.name = name;
     this.watcher = new Watcher();
-    this.seen = null;
+    this.found = null;   // последний ответ ИИ: где люди, животные и предметы
+    this.uniform = null; // одежда сотрудника, на которого показали мышкой
     this.fence = null;   // ограждение, нарисованное мышкой
     this.marked = null;  // животное, отмеченное мышкой
     this.clock = this.lastStep = 0; // часы камеры, на паузе они стоят
@@ -26,32 +28,50 @@ export class Camera {
     this.pen = this.canvas.getContext('2d');
     if (file) { this.video.controls = true; this.video.loop = true; }
     this.el.querySelector('[data-a=remove]').onclick = onRemove;
+    this.view.addEventListener('click', (e) => this.#choose(e), true);
     for (const what of ['fence', 'marked']) this.el.querySelector(`[data-a=${what}]`).onclick = () => this.#draw(what);
   }
 
   get ready() { return this.video.readyState >= 2 && this.video.videoWidth > 0; }
 
-  // Один шаг: ИИ смотрит на кадр, правила ищут нарушения, рамки рисуются заново.
-  step(look, now, options) {
-    const { video, canvas } = this;
+  // Медленная часть: найти всех в кадре. Идёт в фоне и не тормозит остальное.
+  async detect() {
+    const { video } = this;
+    if (video.currentTime === this.lastDetected) return false; // пауза, кадр не изменился
+    this.lastDetected = video.currentTime;
+    this.found = { ...await findObjects(video, video.videoWidth, video.videoHeight, this.found, this.uniform), fresh: true };
+    return true;
+  }
+
+  // Быстрая часть: руки людей, правила и рамки. Возвращает новые нарушения.
+  step(now, options) {
+    const { video, canvas, found } = this;
     const W = video.videoWidth, H = video.videoHeight;
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
     // На паузе видео рамки и тревога остаются на экране: удобно объяснять судьям.
     if (!video.paused) this.clock += now - this.lastStep;
     this.lastStep = now;
-    const time = this.clock;
     let events = [];
-    // На паузе кадр не меняется, заново его проверять незачем.
-    if (video.currentTime !== this.lastFrame) {
+    if (found && video.currentTime !== this.lastFrame) {
       this.lastFrame = video.currentTime;
-      this.seen = look(video, W, H, this.seen);
-      const animals = this.marked ? [...this.seen.animals, { box: this.marked, label: 'Животное' }] : this.seen.animals;
-      const items = this.seen.fresh ? this.seen.items : []; // старые рамки предметов второй раз не считаем
+      const animals = this.marked ? [...found.animals, { box: this.marked, label: 'Животное' }] : found.animals;
+      const items = found.fresh ? found.items : []; // старые рамки предметов второй раз не считаем
+      found.fresh = false;
       this.watcher.sensitivity = options.sensitivity;
-      events = this.watcher.update({ people: this.seen.people, animals, items, fence: this.fence }, time);
+      events = this.watcher.update({ people: findBodies(video, W, H, found), animals, items, fence: this.fence }, this.clock);
     }
-    this.#paint(time, options.points);
+    this.#paint(this.clock, options.points);
     return events;
+  }
+
+  // Нажатие на человека: он сотрудник. Запоминаем его одежду, чтобы узнать, когда он вернётся в кадр.
+  #choose(e) {
+    if (this.drawing || !this.ready) return;
+    const person = this.watcher.toggleStaff(this.#toVideo(e));
+    if (!person) return;
+    e.preventDefault(); e.stopPropagation(); // чтобы видео не встало на паузу
+    this.uniform = person.staff ? person.outfit : null;
+    this.#paint(this.clock, false);
   }
 
   snapshot() {
@@ -88,13 +108,13 @@ export class Camera {
     };
     if (this.fence) frame(this.fence, '#ecc272', 'Ограждение', { dash: true });
     for (const a of this.watcher.animals) frame(a.box, '#8fc6ce', a.label);
-    for (const i of this.seen?.items ?? []) frame(i.box, '#e9f3f4', i.label);
+    for (const i of this.found?.items ?? []) frame(i.box, '#e9f3f4', i.label);
     this.counts = { visitor: 0, staff: 0, violation: 0, animal: this.watcher.animals.length };
     for (const p of this.watcher.people) {
       if (time - p.seenAt > 500) continue;
       const s = this.watcher.status(p, time);
       this.counts[s]++;
-      frame(p.box, COLORS[s], s === 'violation' ? VIOLATIONS[p.reason] : NAMES[s], { fill: true });
+      frame(p.box, COLORS[s], s === 'violation' ? VIOLATIONS[p.reason] : NAMES[s] + (p.touching ? ' касается животного' : ''), { fill: true });
       if (points) for (const d of [...p.hands, ...p.feet]) if (d) { pen.fillStyle = '#fff'; pen.beginPath(); pen.arc(d.x, d.y, 7 * u, 0, 7); pen.fill(); }
     }
     this.alarming = this.counts.violation > 0;

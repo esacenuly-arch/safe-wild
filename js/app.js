@@ -1,6 +1,6 @@
 // ГЛАВНЫЙ ФАЙЛ: соединяет вход, разделы, камеры, ИИ и тревогу.
 import { VIOLATIONS } from './rules.js';
-import { loadAI, look, setVestColor } from './detector.js';
+import { loadAI, setVestColor } from './detector.js';
 import { openPhoneLine } from './phones.js';
 import { Camera } from './camera.js';
 
@@ -55,7 +55,7 @@ function addCamera(key, name, source, file = false) {
   }
   if (typeof source === 'string') cam.video.src = source; else cam.video.srcObject = source;
   cam.video.play().catch(() => {});
-  $('noCams').hidden = true;
+  $('noCams').hidden = true; $('tip').hidden = false;
   return cam;
 }
 function removeCamera(key) {
@@ -64,7 +64,7 @@ function removeCamera(key) {
   if (!key.startsWith('phone')) cam.video.srcObject?.getTracks().forEach((t) => t.stop());
   if (cam.video.src) URL.revokeObjectURL(cam.video.src);
   cam.el.remove(); cameras.delete(key);
-  $('noCams').hidden = cameras.size > 0;
+  $('noCams').hidden = cameras.size > 0; $('tip').hidden = !cameras.size;
 }
 $('file').onchange = (e) => {
   const file = e.target.files[0];
@@ -117,14 +117,17 @@ async function startAI() {
   catch (e) { console.error(e); aiState = 'failed'; }
   requestAnimationFrame(loop);
 }
-let turn = 0;
+let turn = 0, searchTurn = 0, searching = false;
 function loop() {
   // За один шаг проверяем одну камеру, по очереди. Так страница не зависает.
   const ready = [...cameras].filter(([, c]) => c.ready);
   if (ready.length && aiState === 'ready') {
+    if (!searching) {
+      searching = true;
+      ready[searchTurn++ % ready.length][1].detect().catch(console.error).finally(() => { searching = false; });
+    }
     const [key, cam] = ready[turn++ % ready.length];
-    const time = performance.now();
-    try { for (const { type } of cam.step(look, time, options)) alarm(key, cam, type); }
+    try { for (const { type } of cam.step(performance.now(), options)) alarm(key, cam, type); }
     catch (e) { console.error(e); }
   }
   showLive(ready.map(([, c]) => c));

@@ -1,17 +1,15 @@
-// «ГЛАЗА» проекта: две готовые нейросети Google MediaPipe.
-//   ObjectDetector находит людей, животных и предметы.
-//   PoseLandmarker находит у людей кисти рук и ступни.
-// Обе работают прямо в браузере: видео никуда не отправляется.
-import { FilesetResolver, ObjectDetector, PoseLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs';
-import { overlap } from './rules.js';
+// «ГЛАЗА» проекта: три готовые нейросети. Все работают в браузере, видео никуда не отправляется.
+//   1. D-FINE находит, ГДЕ люди, животные и предметы.
+//   2. EfficientNet смотрит на каждого зверя отдельно и говорит, КТО это: тигр, лев, панда...
+//   3. PoseLandmarker находит у людей кисти, ступни и туловище.
+import { FilesetResolver, ObjectDetector, ImageClassifier, PoseLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs';
+import { overlap, covered } from './rules.js';
+import { animalName, ROUGH, TRUSTED } from './animals.js';
 
 const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm';
 const MODELS = 'https://storage.googleapis.com/mediapipe-models';
+const DFINE = 'onnx-community/dfine_s_obj2coco-ONNX';
 
-const ANIMALS = {
-  'teddy bear': 'Мишка', bear: 'Медведь', dog: 'Собака', cat: 'Кошка', bird: 'Птица', horse: 'Лошадь',
-  sheep: 'Овца', cow: 'Корова', elephant: 'Слон', zebra: 'Зебра', giraffe: 'Жираф',
-};
 // Что нельзя давать животным.
 const FORBIDDEN = {
   bottle: 'Бутылка', cup: 'Стакан', banana: 'Банан', apple: 'Яблоко', orange: 'Апельсин', sandwich: 'Бутерброд',
@@ -21,89 +19,185 @@ const FORBIDDEN = {
 // Сами по себе не запрещены, но их можно бросить.
 const THROWABLE = { 'sports ball': 'Мяч', frisbee: 'Фрисби' };
 
-let objects, poses;
-export let vestColor = 'lime';
+let findBoxes, classifier, poses;
+let vestColor = 'lime';
 export const setVestColor = (c) => { vestColor = c; };
 
 export async function loadAI() {
   const files = await FilesetResolver.forVisionTasks(WASM);
   const create = (delegate) => Promise.all([
-    ObjectDetector.createFromOptions(files, {
-      baseOptions: { modelAssetPath: `${MODELS}/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite`, delegate },
-      runningMode: 'IMAGE', scoreThreshold: 0.25, maxResults: 25,
-      categoryAllowlist: ['person', ...Object.keys(ANIMALS), ...Object.keys(FORBIDDEN), ...Object.keys(THROWABLE)],
-    }),
-    PoseLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath: `${MODELS}/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task`, delegate },
-      runningMode: 'IMAGE', numPoses: 4, minPoseDetectionConfidence: 0.4,
-    }),
+    ImageClassifier.createFromOptions(files, { baseOptions: { modelAssetPath: `${MODELS}/image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite`, delegate }, runningMode: 'IMAGE', maxResults: 12 }),
+    PoseLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: `${MODELS}/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task`, delegate }, runningMode: 'IMAGE', numPoses: 4, minPoseDetectionConfidence: 0.5 }),
   ]);
-  try { [objects, poses] = await create('GPU'); }
-  catch { [objects, poses] = await create('CPU'); } // видеокарта не подошла — считаем процессором
+  const small = create('GPU').catch(() => create('CPU')); // видеокарта не подошла — считаем процессором
+  const main = loadDFine().catch((e) => { console.warn('D-FINE не запустился, берём запасную сеть:', e); return loadSpare(files); });
+  [[classifier, poses], findBoxes] = await Promise.all([small, main]);
 }
 
-// Ищет людей, животных и предметы. Это медленная сеть (около 60 мс).
-function findObjects(video) {
-  const people = [], animals = [], items = [];
-  for (const { boundingBox: b, categories: [c] } of objects.detect(video).detections) {
-    const box = { x: b.originX, y: b.originY, w: b.width, h: b.height };
-    const name = c.categoryName;
-    if (name === 'person') { if (c.score > 0.4) people.push(box); }
-    else if (ANIMALS[name]) { if (c.score > 0.3) animals.push({ box, label: ANIMALS[name] }); }
-    else items.push({ box, label: FORBIDDEN[name] ?? THROWABLE[name], forbidden: name in FORBIDDEN });
-  }
-  // Плюшевого мишку сеть иногда принимает ещё и за человека.
-  return { people: people.filter((p) => !animals.some((a) => overlap(a.box, p) > 0.6)), animals, items };
-}
-
-// Смотрит на один кадр и возвращает { people, animals, items, fresh }.
-// Удар длится доли секунды, поэтому руки (около 10 мс) ищем в каждом кадре,
-// а предметы через кадр: в промежутке берём рамки из прошлого результата (before).
-export function look(video, W, H, before) {
-  const fresh = !before?.fresh;
-  const found = fresh ? findObjects(video) : { ...before, people: before.people.map((p) => p.box) };
-  const { animals, items } = found;
-  const real = found.people.map((box) => ({ box, hands: [null, null], feet: [null, null], vest: false }));
-
-  if (real.length) {
-    const free = new Set(real);
-    for (const marks of poses.detect(video).landmarks) {
-      const at = (i) => (marks[i].visibility > 0.3 ? { x: marks[i].x * W, y: marks[i].y * H } : null);
-      const body = [11, 12, 23, 24].map((i) => ({ x: marks[i].x * W, y: marks[i].y * H }));
-      const xs = body.map((p) => p.x), ys = body.map((p) => p.y);
-      const torso = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
-      const cx = torso.x + torso.w / 2, cy = torso.y + torso.h / 2;
-      const offset = (p) => Math.abs(p.box.x + p.box.w / 2 - cx);
-      const owner = [...free].filter(({ box: b }) => cx > b.x && cx < b.x + b.w && cy > b.y && cy < b.y + b.h).sort((a, b) => offset(a) - offset(b))[0];
-      if (!owner) continue;
-      free.delete(owner);
-      owner.hands = [at(19) ?? at(15), at(20) ?? at(16)]; // кончики пальцев, иначе запястья
-      owner.feet = [at(31) ?? at(27), at(32) ?? at(28)];
-      owner.torso = torso;
+// Главный детектор. Ему нужна технология WebGPU.
+async function loadDFine() {
+  if (!(await navigator.gpu?.requestAdapter())) throw new Error('нет WebGPU');
+  const { AutoModel, Tensor } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0');
+  const model = await AutoModel.from_pretrained(DFINE, { device: 'webgpu', dtype: 'fp32' });
+  const S = 640, N = S * S, names = model.config.id2label;
+  const c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  return async (image, W, H) => {
+    g.drawImage(image, 0, 0, S, S);
+    const px = g.getImageData(0, 0, S, S).data, input = new Float32Array(3 * N);
+    for (let i = 0; i < N; i++) { input[i] = px[i * 4] / 255; input[N + i] = px[i * 4 + 1] / 255; input[2 * N + i] = px[i * 4 + 2] / 255; }
+    const { logits, pred_boxes } = await model({ pixel_values: new Tensor('float32', input, [1, 3, S, S]) });
+    const [, count, classes] = logits.dims, L = logits.data, B = pred_boxes.data, found = [];
+    for (let i = 0; i < count; i++) {
+      let best = 0;
+      for (let k = 1; k < classes; k++) if (L[i * classes + k] > L[i * classes + best]) best = k;
+      const score = 1 / (1 + Math.exp(-L[i * classes + best]));
+      if (score < 0.15) continue;
+      const [x, y, w, h] = B.slice(i * 4, i * 4 + 4);
+      found.push({ name: names[best], score, box: { x: (x - w / 2) * W, y: (y - h / 2) * H, w: w * W, h: h * H } });
     }
-  }
-  for (const p of real) p.vest = wearsVest(video, p, W, H);
-  return { people: real, animals, items, fresh };
+    return found;
+  };
 }
 
-// ЖИЛЕТ: смотрим на цвет туловища. Нейросеть не нужна, хватает доли ярких пикселей.
+// Запасной детектор попроще, для старых телефонов.
+async function loadSpare(files) {
+  const create = (delegate) => ObjectDetector.createFromOptions(files, { baseOptions: { modelAssetPath: `${MODELS}/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite`, delegate }, runningMode: 'IMAGE', scoreThreshold: 0.2, maxResults: 30 });
+  const net = await create('GPU').catch(() => create('CPU'));
+  return async (image) => net.detect(image).detections.map(({ boundingBox: b, categories: [c] }) => ({ name: c.categoryName, score: c.score, box: { x: b.originX, y: b.originY, w: b.width, h: b.height } }));
+}
+
+// Одного и того же зверя сеть может найти несколько раз. Оставляем самую уверенную рамку.
+function withoutCopies(list, isCopy) {
+  const kept = [];
+  for (const d of [...list].sort((a, b) => b.score - a.score)) if (!kept.some((k) => isCopy(k.box, d.box))) kept.push(d);
+  return kept;
+}
+
+// КТО это? Возвращает { sure: насколько это вообще животное, names: { Тигр: 0.88, ... } }.
+const cropCanvas = document.createElement('canvas');
+cropCanvas.width = cropCanvas.height = 224;
+const cropPen = cropCanvas.getContext('2d');
+function whoIs(image, b) {
+  const m = 0.08 * Math.max(b.w, b.h);
+  cropPen.clearRect(0, 0, 224, 224);
+  cropPen.drawImage(image, b.x - m, b.y - m, b.w + 2 * m, b.h + 2 * m, 0, 0, 224, 224);
+  const names = {};
+  let sure = 0;
+  for (const c of classifier.classify(cropCanvas).classifications[0].categories) {
+    const name = animalName(c.index);
+    if (name) { names[name] = (names[name] ?? 0) + c.score; sure += c.score; }
+  }
+  return { sure, names };
+}
+
+// Первый шаг: где кто находится (около 90 мс). before — прошлый результат этой же камеры,
+// по нему мы помним, кого уже узнали. uniform — одежда сотрудника, если её показали.
+export async function findObjects(video, W, H, before, uniform) {
+  const image = document.createElement('canvas'); // замораживаем кадр: пока сеть думает, видео идёт дальше
+  image.width = W; image.height = H;
+  image.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, W, H);
+  const all = await findBoxes(image, W, H);
+
+  const items = withoutCopies(all.filter((d) => d.score > 0.35 && (FORBIDDEN[d.name] || THROWABLE[d.name])), (a, b) => overlap(a, b) > 0.5)
+    .map((d) => ({ box: d.box, label: FORBIDDEN[d.name] ?? THROWABLE[d.name], forbidden: d.name in FORBIDDEN }));
+  const beasts = withoutCopies(all.filter((d) => ROUGH[d.name]), (a, b) => overlap(a, b) > 0.5 || covered(a, b) > 0.8 || covered(b, a) > 0.8);
+  const humans = withoutCopies(all.filter((d) => d.name === 'person' && d.score > 0.45), (a, b) => overlap(a, b) > 0.55);
+
+  // Панда, стоящая на задних лапах, похожа на человека. Неуверенных «людей» перепроверяем второй сетью.
+  const people = [];
+  for (const h of humans) {
+    const known = before?.animals.some((a) => a.wasHuman && overlap(a.box, h.box) > 0.5);
+    const rival = beasts.find((a) => overlap(a.box, h.box) > 0.5);
+    if (h.score < 0.7 || rival || known) {
+      const isAnimal = known || whoIs(image, h.box).sure > 0.5;
+      if (isAnimal && h.score < 0.85) { if (!rival) beasts.push({ ...h, wasHuman: true }); else rival.wasHuman = true; continue; }
+      if (rival) beasts.splice(beasts.indexOf(rival), 1);
+    }
+    people.push(h);
+  }
+
+  const animals = [];
+  for (const a of beasts) {
+    const old = before?.animals.find((o) => overlap(o.box, a.box) > 0.3);
+    const votes = { ...old?.votes }, checks = (old?.checks ?? 0) + 1;
+    let sure = old?.sure ?? 0, looks = old?.looks ?? 0;
+    // Сначала смотрим каждый раз, потом изредка: название уже известно.
+    if (checks < 8 || checks % 5 === 0) {
+      const who = whoIs(image, a.box);
+      sure = sure * 0.6 + who.sure * 0.4;
+      looks = looks * 0.85 + 1; // старые взгляды постепенно забываем
+      for (const k in votes) votes[k] *= 0.85;
+      for (const k in who.names) votes[k] = (votes[k] ?? 0) + who.names[k];
+      if (ROUGH[a.name]) votes[ROUGH[a.name]] = (votes[ROUGH[a.name]] ?? 0) + a.score * (TRUSTED.has(a.name) ? 0.6 : 0.2);
+    }
+    // Слабую находку показываем, только если вторая сеть тоже видит животное.
+    if (a.score < 0.4 && sure < 0.2) continue;
+    animals.push({ box: a.box, label: bestName(votes, looks), votes, looks, checks, sure, wasHuman: a.wasHuman || (old?.wasHuman && a.score < 0.7) });
+  }
+
+  return {
+    animals, items,
+    people: people.map(({ box }) => {
+      const outfit = clothes(image, box, W, H);
+      return { box, outfit, vest: outfit.vest || (!!uniform && sameClothes(uniform, outfit)) };
+    }),
+  };
+}
+
+// Название показываем, когда ИИ уверен и один вариант явно впереди. Иначе честно пишем «Животное».
+// Вторая сеть знает 118 пород собак и видит их повсюду, поэтому для собаки и кошки нужно больше уверенности.
+function bestName(votes, looks) {
+  const [first, second] = Object.entries(votes).sort((a, b) => b[1] - a[1]);
+  if (!first || (second && second[1] > first[1] * 0.75)) return 'Животное';
+  const enough = first[0] === 'Собака' || first[0] === 'Кошка' ? 0.5 : 0.22;
+  return first[1] / looks >= enough ? first[0] : 'Животное';
+}
+
+// Второй шаг: руки, ноги и туловище (около 10 мс). Делаем в каждом кадре, ведь удар длится доли секунды.
+export function findBodies(video, W, H, found) {
+  const people = found.people.map((p) => ({ ...p, hands: [null, null], feet: [null, null], torso: null }));
+  if (!people.length) return people;
+  const free = new Set(people);
+  for (const marks of poses.detect(video).landmarks) {
+    const at = (i) => (marks[i].visibility > 0.6 ? { x: marks[i].x * W, y: marks[i].y * H } : null);
+    const body = [11, 12, 23, 24].map((i) => ({ x: marks[i].x * W, y: marks[i].y * H })); // плечи и бёдра
+    const xs = body.map((p) => p.x), ys = body.map((p) => p.y);
+    const t = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+    const cx = t.x + t.w / 2, cy = t.y + t.h / 2;
+    // Скелет с животного сюда не попадёт: он должен лежать внутри рамки человека и подходить ей по размеру.
+    const owner = [...free].filter(({ box: b }) => cx > b.x && cx < b.x + b.w && cy > b.y && cy < b.y + b.h && t.h > b.h * 0.12 && t.h < b.h * 0.75)
+      .sort((a, b) => Math.abs(a.box.x + a.box.w / 2 - cx) - Math.abs(b.box.x + b.box.w / 2 - cx))[0];
+    if (!owner) continue;
+    free.delete(owner);
+    owner.hands = [at(15), at(16)];
+    owner.feet = [at(27), at(28)];
+    owner.torso = t;
+  }
+  return people;
+}
+
+// ОДЕЖДА: доли 64 цветов на туловище. По ней узнаём яркий жилет или форму, на которую показали мышкой.
 const swatch = document.createElement('canvas');
 swatch.width = swatch.height = 24;
 const ink = swatch.getContext('2d', { willReadFrequently: true });
-
-function wearsVest(video, { box, torso }, W, H) {
-  const t = torso && torso.w > 8 && torso.h > 8 ? torso : { x: box.x + box.w * 0.25, y: box.y + box.h * 0.2, w: box.w * 0.5, h: box.h * 0.3 };
-  const x = Math.max(0, t.x), y = Math.max(0, t.y);
-  const w = Math.min(W - x, t.w), h = Math.min(H - y, t.h);
-  if (w < 4 || h < 4) return false;
-  ink.drawImage(video, x, y, w, h, 0, 0, 24, 24);
+function clothes(image, b, W, H) {
+  const colors = new Array(64).fill(0);
+  const x = Math.max(0, b.x + b.w * 0.28), y = Math.max(0, b.y + b.h * 0.2);
+  const w = Math.min(W - x, b.w * 0.44), h = Math.min(H - y, b.h * 0.28);
+  if (w < 4 || h < 4) return { colors, vest: false };
+  ink.drawImage(image, x, y, w, h, 0, 0, 24, 24);
   const px = ink.getImageData(0, 0, 24, 24).data;
   let bright = 0;
-  for (let i = 0; i < px.length; i += 4) if (isVestColor(px[i], px[i + 1], px[i + 2])) bright++;
-  return bright / 576 > 0.35;
+  for (let i = 0; i < px.length; i += 4) {
+    if (isVestColor(px[i], px[i + 1], px[i + 2])) bright++;
+    colors[(px[i] >> 6) * 16 + (px[i + 1] >> 6) * 4 + (px[i + 2] >> 6)] += 1 / 576;
+  }
+  return { colors, vest: bright / 576 > 0.35 };
 }
+const sameClothes = (a, b) => a.colors.reduce((sum, v, i) => sum + Math.min(v, b.colors[i]), 0) > 0.75;
 
-export function isVestColor(r, g, b) {
+function isVestColor(r, g, b) {
   const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
   if (max < 110 || d / max < 0.45) return false; // тёмный или блёклый цвет
   const hue = 60 * (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4);
