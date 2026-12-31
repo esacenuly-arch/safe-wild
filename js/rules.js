@@ -19,6 +19,7 @@ export const LIMITS = {
   strikeDistance: 0.2, // рука должна пройти хотя бы столько ростов
   kickSpeed: 3,        // нога при обычной ходьбе тоже быстрая, поэтому порог выше
   kickDistance: 0.35,
+  depthGap: 0.3,       // насколько ниже ног человека стоит животное, чтобы считать его гораздо ближе к камере
   touchTime: 700,      // рука лежит на животном столько миллисекунд — это касание
   handReach: 0.22,     // предмет ближе этого к кисти считается «в руке»
   zoneMargin: 0.5,     // насколько опасная зона шире самого животного
@@ -138,6 +139,9 @@ export class Watcher {
         if (best.vest > 0.6) best.staff = true;
         if (best.vest < 0.3) best.staff = false;
       }
+      // Туловище прыгнуло — ИИ перепутал людей в толпе. Прошлые движения рук уже не его.
+      const last = best.limbs.at(-1);
+      if (last?.torso && f.torso && time - last.time < 250 && distance(center(last.torso), center(f.torso)) > f.box.h * 0.25) best.limbs = [];
       best.outfit = f.outfit;
       best.torso = f.torso;
       best.limbs.push({ time, torso: f.torso, points: [f.hands[0], f.hands[1], f.feet[0], f.feet[1]] });
@@ -152,6 +156,7 @@ export class Watcher {
     const now = person.limbs.at(-1);
     if (!now.torso) return false;
     for (const animal of this.animals) {
+      if (isFarApart(person, animal)) continue;
       const target = expand(animal.box, 0.05), goal = center(animal.box);
       for (let i = 0; i < 4; i++) {
         const kick = i > 1, p = now.points[i];
@@ -183,7 +188,7 @@ export class Watcher {
   #isTouching(person, time) {
     const recent = person.limbs.filter((l) => time - l.time <= LIMITS.touchTime);
     if (person.limbs[0].time > time - LIMITS.touchTime || recent.length < 4) return false;
-    return this.animals.some((a) => [0, 1].some((i) =>
+    return this.animals.some((a) => !isFarApart(person, a) && [0, 1].some((i) =>
       recent.filter((l) => l.torso && l.points[i] && inside(l.points[i], a.box) && isReaching(l.points[i], l.torso, person.box.h)).length >= recent.length * 0.8));
   }
 
@@ -232,6 +237,14 @@ export class Watcher {
     }
     return best;
   }
+}
+
+// РАССТОЯНИЕ: на экране рамки пересекаются, но животное стоит гораздо ближе к камере, чем человек.
+// Кто ближе, у того ноги ниже на экране. Проверяем, только когда человек виден в полный рост.
+function isFarApart(person, animal) {
+  const { box } = person;
+  if (!person.feet.some(Boolean) && box.h < box.w * 2.2) return false;
+  return animal.box.y + animal.box.h - (box.y + box.h) > box.h * LIMITS.depthGap;
 }
 
 // Рука вытянута в сторону, поднята или опущена к животному, а не висит вдоль тела и не за спиной.

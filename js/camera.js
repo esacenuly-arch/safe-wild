@@ -54,7 +54,8 @@ export class Camera {
     let events = [];
     if (found && video.currentTime !== this.lastFrame) {
       this.lastFrame = video.currentTime;
-      const animals = this.marked ? [...found.animals, { box: this.marked, label: 'Животное' }] : found.animals;
+      const animals = found.animals.filter((a) => !a.hidden);
+      if (this.marked) animals.push({ box: this.marked, label: 'Животное' });
       const items = found.fresh ? found.items : []; // старые рамки предметов второй раз не считаем
       found.fresh = false;
       this.watcher.sensitivity = options.sensitivity;
