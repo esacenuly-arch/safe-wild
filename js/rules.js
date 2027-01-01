@@ -71,10 +71,13 @@ export class Watcher {
     this.sensitivity = 1;  // больше 1 — тревога срабатывает легче
   }
 
-  // seen: { people, animals, items, fence, pan }, time — миллисекунды. pan — насколько с начала сдвинулась камера.
+  // seen: { people, animals, items, fence, pan }, time — миллисекунды. pan — насколько с начала сдвинулась камера, scene — номер плана в ролике.
   // Возвращает список НОВЫХ нарушений: [{ type, person }]
   update(seen, time) {
     this.pan = seen.pan ?? { x: 0, y: 0 };
+    // В ролике сменился план: прошлые люди и звери остались там. Иначе покажется, что зверь мгновенно «подбежал» к человеку.
+    if (seen.scene !== this.scene) { this.people = []; this.animals = []; this.held.clear(); }
+    this.scene = seen.scene;
     this.#rememberAnimals(seen.animals, time);
     this.#rememberPeople(seen.people, time);
     const events = [];
@@ -256,6 +259,10 @@ export class Watcher {
     const end = path.at(-1), me = center(box);
     for (let k = 0; k < path.length - 2; k++) {
       const start = path[k], then = person.track.find((t) => t.time >= start.time) ?? person.track.at(-1);
+      // Был ли тогда на этом месте хоть кто-то? На бегу ИИ теряет человека и заводит заново, поэтому подойдёт любой.
+      // Если никого не было, «человек» появился прямо на звере, и это ошибка ИИ, а не нападение.
+      const wasHere = this.people.some((p) => p.track.some((t) => Math.abs(t.time - start.time) < 200 && distance(t, then) < h));
+      if (!wasHere) continue;
       // Сдвиг камеры вычитаем: интересует, как двигались зверь и человек на самом деле.
       const shift = minus(this.pan, start.pan), moved = minus(minus(end, start), shift), mine = minus(minus(me, then), shift);
       const own = Math.hypot(moved.x, moved.y), other = Math.hypot(mine.x, mine.y);

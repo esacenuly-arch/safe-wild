@@ -191,6 +191,10 @@ function cameraShift(image, before, W, H) {
     const sum = mismatch(dx, dy);
     if (sum < best.sum) best = { dx, dy, sum };
   }
+  // СМЕНА ПЛАНА в ролике: даже после сдвига почти полкадра другое. При обычном движении меняется меньше 40 %.
+  let other = 0, all = 0;
+  for (let y = REACH; y < SMALL - REACH; y++) for (let x = REACH; x < SMALL - REACH; x++, all++) if (Math.abs(gray[y * SMALL + x] - old[(y - best.dy) * SMALL + x - best.dx]) > 90) other++;
+  if (other > all * 0.45) return { gray, pan, cut: true };
   if (best.sum > still * 0.75) return { gray, pan }; // сдвиг мало что объясняет: камера стоит или сменилась сцена
   return { gray, pan: { x: pan.x + best.dx / SMALL * W, y: pan.y + best.dy / SMALL * H } };
 }
@@ -229,8 +233,10 @@ export async function findObjects(video, W, H, before, uniform) {
   image.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, W, H);
   // Телефон снимает экран издалека, и звери в кадре мелкие. Поэтому по очереди смотрим то весь кадр,
   // то увеличенный кусок, где уже кого-то видели.
+  const { gray, pan, cut } = cameraShift(image, before, W, H);
+  const scene = (before?.scene ?? 0) + (cut ? 1 : 0); // номер плана
+  if (cut) before = null; // это уже другое место, прошлых людей и зверей здесь нет
   const zoom = placeToZoom(before, W, H), close = !!zoom && !before.close;
-  const { gray, pan } = cameraShift(image, before, W, H);
   const seen = close ? await findInside(image, zoom) : await findBoxes(image, W, H);
   // Кого на общем кадре не разглядели, берём с прошлого увеличенного куска.
   const all = before?.close ? [...seen, ...before.seen.filter((d) => !seen.some((f) => isSame(f, d))).map(({ name, score, box }) => ({ name, score, box }))] : seen;
@@ -270,6 +276,7 @@ export async function findObjects(video, W, H, before, uniform) {
     if (who) {
       h.part = who.hand > 0.5; // видна только рука, всего человека в кадре нет
       if (who.plant > 0.7 && h.score < 0.7) continue;
+      if (rival && who.sure > 0.6) continue; // рамка лежит на звере, и внутри видно зверя: это его лапа или бок
       if (h.score < 0.85 && !h.part && Math.max(...Object.values(who.names)) > (known ? 0.3 : 0.6)) { // уверенно назвала зверя, а не «кто-то тёмный»
         if (rival) rival.wasHuman = true;
         else beasts.push({ ...h, wasHuman: true, old: before?.animals.find((o) => overlap(o.box, h.box) > 0.3) });
@@ -298,7 +305,7 @@ export async function findObjects(video, W, H, before, uniform) {
   }
 
   return {
-    animals, items, gray, pan, close, seen: seen.filter((d) => d.score > 0.25),
+    animals, items, gray, pan, scene, close, seen: seen.filter((d) => d.score > 0.25),
     people: people.map(({ box, checks, part }) => {
       const outfit = clothes(image, box, W, H);
       return { box, checks, part, outfit, vest: outfit.vest || (!!uniform && sameClothes(uniform, outfit)) };

@@ -90,7 +90,7 @@ export class Camera {
         || animals.some((a) => gapBetween(a.box, p.box) < p.box.h * 0.3)));
       const items = found.fresh ? found.items : []; // старые рамки предметов второй раз не считаем
       found.fresh = false;
-      this.news.push(...this.watcher.update({ people: bodies[i], animals, items, fence: this.fence, pan: found.pan }, time));
+      this.news.push(...this.watcher.update({ people: bodies[i], animals, items, fence: this.fence, pan: found.pan, scene: found.scene }, time));
     });
   }
 

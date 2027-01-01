@@ -4,7 +4,7 @@
 //
 // Добавили слово? Откройте names.html и замените файл assets/names.bin, иначе сеть нового слова не поймёт.
 export const WORDS = [
-  ['a tiger', 'Тигр'], ['a white tiger', 'Тигр'], ['a white tiger walking with its head down', 'Тигр'], ['a white bengal tiger with pale stripes', 'Тигр'], ['a lion', 'Лев'], ['a lioness', 'Лев'], ['a white lion', 'Лев'],
+  ['a tiger', 'Тигр'], ['a white tiger', 'Тигр'], ['a white tiger walking with its head down', 'Тигр'], ['a white bengal tiger with pale stripes', 'Тигр'], ['a lion', 'Лев'], ['a lioness', 'Лев'], ['a white lion', 'Лев'], ['a lion with a big mane lying on the grass', 'Лев'], ['a lioness lying in the shade', 'Лев'],
   ['a leopard', 'Леопард'], ['a snow leopard', 'Снежный барс'], ['a jaguar', 'Ягуар'], ['a cheetah', 'Гепард'], ['a lynx', 'Рысь'], ['a cougar', 'Пума'],
   ['a cat', 'Кошка'], ['a dog', 'Собака'], ['a wolf', 'Волк'], ['a fox', 'Лиса'], ['a hyena', 'Гиена'],
   ['a raccoon', 'Енот'], ['a red panda', 'Красная панда'], ['a giant panda', 'Панда'], ['a brown bear', 'Медведь'], ['a black bear', 'Медведь'], ['a polar bear', 'Белый медведь'],
@@ -12,7 +12,7 @@ export const WORDS = [
   ['a hedgehog', 'Ёж'], ['a porcupine', 'Дикобраз'], ['a meerkat', 'Сурикат'], ['a monkey', 'Обезьяна'], ['a gorilla', 'Горилла'], ['a chimpanzee', 'Шимпанзе'],
   ['an orangutan', 'Орангутан'], ['a lemur', 'Лемур'], ['an elephant', 'Слон'], ['a giraffe', 'Жираф'], ['a zebra', 'Зебра'], ['a horse', 'Лошадь'], ['a donkey', 'Осёл'],
   ['a cow', 'Корова'], ['a buffalo', 'Буйвол'], ['a bison', 'Бизон'], ['a sheep', 'Овца'], ['a goat', 'Козёл'], ['a deer', 'Олень'], ['an antelope', 'Антилопа'],
-  ['a camel', 'Верблюд'], ['a llama', 'Лама'], ['a pig', 'Свинья'], ['a wild boar', 'Кабан'], ['a hippopotamus', 'Бегемот'], ['a rhinoceros', 'Носорог'],
+  ['a camel', 'Верблюд'], ['a llama', 'Лама'], ['a pig', 'Свинья'], ['a wild boar', 'Кабан'], ['a hippopotamus', 'Бегемот'], ['a rhinoceros', 'Носорог'], ['a rhinoceros lying on the ground', 'Носорог'], ['the back of a grey rhinoceros', 'Носорог'],
   ['a kangaroo', 'Кенгуру'], ['a koala', 'Коала'], ['a sloth', 'Ленивец'], ['a seal', 'Тюлень'], ['a penguin', 'Пингвин'], ['an ostrich', 'Страус'],
   ['a peacock', 'Павлин'], ['a parrot', 'Попугай'], ['a flamingo', 'Фламинго'], ['an owl', 'Сова'], ['an eagle', 'Орёл'], ['a duck', 'Утка'], ['a swan', 'Лебедь'],
   ['a chicken', 'Курица'], ['a bird', 'Птица'], ['a crocodile', 'Крокодил'], ['a turtle', 'Черепаха'], ['a snake', 'Змея'], ['a lizard', 'Ящерица'],
