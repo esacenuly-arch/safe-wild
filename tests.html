@@ -19,7 +19,26 @@ const reach = (frames) => (i) => ({ people: [man({ hands: [{ x: lerp(330, 540, i
 const walking = (i, swing = 25) => { const x = i * 32, w = Math.sin(i * 1.2); return { people: [man({ box: { x: 200 + x, y: 50, w: 150, h: 400 }, torso: { x: 240 + x, y: 120, w: 70, h: 130 }, hands: [{ x: 235 + x + w * swing, y: 255 }, { x: 315 + x - w * swing, y: 255 }], feet: [{ x: 275 + x + w * 60, y: 440 }, { x: 275 + x - w * 60, y: 440 }] })] }; };
 // Быстрая рука в животное, но рамка животного своя.
 const hitting = (animal) => play(8, (i) => ({ ...reach(2)(i), animals: [{ ...bear, box: animal }] })).types;
+// Замах: рука идёт из-за головы в сторону животного. to — где рука остановилась.
+const swing = (animal, to = 420, more = {}) => play(14, (i) => ({ people: [man({ hands: [{ x: lerp(200, to, (i - 5) / 3), y: lerp(95, 150, (i - 5) / 3) }, null], ...more })], animals: [{ ...bear, box: animal }] })).types;
+// Животное движется к человеку и за steps кадров доходит до него.
+const coming = (steps, more = () => ({})) => play(24, (i) => ({ animals: [{ ...bear, box: { x: lerp(950, 290, (i - 4) / steps), y: 260, w: 200, h: 190 } }], ...more(i) })).types;
 const T = {
+  'Бросок камня, камень не виден: бросок': () => swing({ x: 1000, y: 300, w: 160, h: 140 }) === 'throw',
+  'Удар палкой, рука не достаёт: удар': () => swing({ x: 500, y: 250, w: 160, h: 180 }) === 'strike',
+  'Замах в другую сторону от животного: не бросок': () => swing({ x: -500, y: 300, w: 160, h: 140 }) === '',
+  'Машет рукой над головой: не бросок': () => play(30, (i) => ({ people: [man({ hands: [{ x: 345 + (i % 4 < 2 ? 0 : 75), y: 70 }, null] })], animals: [{ ...bear, box: { x: 1000, y: 300, w: 160, h: 140 } }] })).types === '',
+  'Показал пальцем на животное: не бросок': () => play(14, (i) => ({ people: [man({ hands: [{ x: lerp(300, 430, (i - 5) / 3), y: lerp(260, 140, (i - 5) / 3) }, null] })], animals: [{ ...bear, box: { x: 1000, y: 300, w: 160, h: 140 } }] })).types === '',
+  'Почесал голову: не бросок': () => play(20, (i) => ({ people: [man({ hands: [{ x: lerp(320, 285, (i - 5) / 3), y: lerp(250, 80, (i - 5) / 3) + (i > 12 ? lerp(0, 170, (i - 12) / 3) : 0) }, null] })], animals: [{ ...bear, box: { x: 1000, y: 300, w: 160, h: 140 } }] })).types === '',
+  'Животное бросилось на человека: нападение': () => coming(7) === 'attack',
+  'Животное спокойно подошло: не нападение': () => play(60, (i) => ({ animals: [{ ...bear, box: { x: lerp(950, 290, (i - 4) / 45), y: 260, w: 200, h: 190 } }] })).types === '',
+  'Животное пробежало далеко позади: не нападение': () => play(24, (i) => ({ animals: [{ ...bear, box: { x: lerp(950, -300, (i - 4) / 12), y: 150, w: 90, h: 70 } }] })).types === '',
+  'Человек сам подбежал к животному: не нападение': () => play(24, (i) => { const d = lerp(0, 330, (i - 4) / 5); const m = man({ hands: [null, null] }); m.box.x += d; m.torso = { ...m.torso, x: m.torso.x + d }; return { people: [m], animals: [{ ...bear, box: { x: 700, y: 260, w: 200, h: 190 } }] }; }).types === '',
+  'Телефон резко повернули: не нападение': () => play(24, (i) => { const d = lerp(0, -500, (i - 4) / 4); const m = man({ hands: [null, null] }); m.box.x += d; m.torso = { ...m.torso, x: m.torso.x + d }; return { people: [m], animals: [{ ...bear, box: { x: 700 + d, y: 260, w: 200, h: 190 } }] }; }).types === '',
+  'ИИ перепутал двух животных: не нападение': () => play(24, (i) => ({ animals: [{ ...bear, box: { x: i > 8 ? 320 : 515, y: 260, w: 200, h: 190 } }] })).types === '',
+  'Животное сбило человека, он лежит: нападение': () => play(20, (i) => ({ animals: [{ ...bear, box: { x: 300, y: 260, w: 200, h: 190 } }], people: [i < 8 ? man({ hands: [null, null] }) : man({ hands: [null, null], torso: null, box: { x: 180, y: 320, w: 380, h: 130 } })] })).types === 'attack',
+  'Присел погладить животное: не нападение': () => play(20, (i) => ({ animals: [{ ...bear, box: { x: 300, y: 300, w: 180, h: 150 } }], people: [i < 8 ? man({ hands: [null, null] }) : man({ hands: [null, null], torso: null, box: { x: 190, y: 220, w: 190, h: 230 } })] })).types === '',
+
   'Животное гораздо ближе к камере, чем человек: не удар': () => hitting({ x: 480, y: 300, w: 300, h: 330 }) === '',
   'Животное стоит рядом с человеком: удар': () => hitting({ x: 480, y: 300, w: 300, h: 160 }) === 'strike',
   'ИИ перепутал людей в толпе: не удар': () => play(12, (i) => ({ people: [man(i > 5 ? { torso: { x: 400, y: 160, w: 70, h: 130 }, hands: [{ x: lerp(330, 540, (i - 4) / 4), y: 340 }, null] } : {})] })).types === '',
