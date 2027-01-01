@@ -71,16 +71,19 @@ export class Watcher {
     this.sensitivity = 1;  // больше 1 — тревога срабатывает легче
   }
 
-  // seen: { people, animals, items, fence }, time — миллисекунды.
+  // seen: { people, animals, items, fence, pan }, time — миллисекунды. pan — насколько с начала сдвинулась камера.
   // Возвращает список НОВЫХ нарушений: [{ type, person }]
   update(seen, time) {
+    this.pan = seen.pan ?? { x: 0, y: 0 };
     this.#rememberAnimals(seen.animals, time);
     this.#rememberPeople(seen.people, time);
     const events = [];
     const alarm = (person, type) => {
-      const isNew = time >= person.alarmUntil || person.reason !== type;
+      // Бросок и удар палкой — один и тот же замах, второй раз о нём не сообщаем.
+      const sameSwing = ['throw', 'strike'].includes(type) && ['throw', 'strike'].includes(person.reason);
+      const isNew = time >= person.alarmUntil || (person.reason !== type && !sameSwing);
+      if (isNew || !sameSwing) person.reason = type;
       person.alarmUntil = time + LIMITS.alarmTime;
-      person.reason = type;
       if (isNew) events.push({ type, person });
     };
 
@@ -93,7 +96,7 @@ export class Watcher {
       if (seen.fence && !person.staff && this.#isIntruding(person, seen.fence, time)) alarm(person, 'intrusion');
     }
     for (const animal of this.animals) {
-      if (animal.seenAt === time && this.people.some((p) => p.seenAt === time && this.#isAttacking(animal, p, time))) alarm(animal, 'attack');
+      if (animal.seenAt === time && this.people.some((p) => time - p.seenAt < 700 && this.#isAttacking(animal, p, time))) alarm(animal, 'attack');
     }
     this.#checkItems(seen.items, time, alarm);
     return events;
@@ -119,7 +122,7 @@ export class Watcher {
       const before = old.filter((o) => !used.has(o) && near(o) < Math.max(o.box.w, o.box.h, a.box.w, a.box.h) * (1 + 3 * sinceMoved(o, time)))
         .sort((x, y) => near(x) - near(y))[0];
       if (before) used.add(before);
-      const path = [...(before?.path ?? []), { time, ...center(a.box) }].filter((p) => time - p.time < 2000);
+      const path = [...(before?.path ?? []), { time, h: a.box.h, pan: this.pan, ...center(a.box) }].filter((p) => time - p.time < 2000);
       return { ...a, seenAt: time, path, alarmUntil: before?.alarmUntil ?? 0, reason: before?.reason ?? null };
     });
     // Животное могли заслонить — помним его ещё немного.
@@ -145,7 +148,7 @@ export class Watcher {
       }
       free.delete(best);
       best.box = f.box;
-      best.track = [...best.track, { time, w: f.box.w, h: f.box.h, ...center(f.box) }].filter((t) => time - t.time < 2000);
+      best.track = [...best.track, { time, w: f.box.w, h: f.box.h, pan: this.pan, ...center(f.box) }].filter((t) => time - t.time < 2000);
       best.hands = f.hands;
       best.feet = f.feet;
       best.seenAt = time;
@@ -221,11 +224,14 @@ export class Watcher {
           if (dt < 0.1 || move < LIMITS.swingDistance || move / dt < LIMITS.swingSpeed / this.sensitivity) continue;
           const steps = path.slice(k + 1).map((q, j) => distance(q, path[k + j]) / h);
           if (steps.reduce((a, b) => a + b, 0) > move * 1.8 || Math.max(...steps) > move * 0.85) continue; // дрожит или прыгнула
-          const raised = start.y < -now.torso.h * 0.4;                     // рука поднята к голове
-          const behind = start.x * side < now.torso.w * 0.5;               // и отведена назад, а не к животному
-          const forward = (end.x - start.x) * side > h * 0.3 && end.x * side > now.torso.w * 0.5 + h * 0.1;
-          const down = end.y > start.y - h * 0.03;                         // летит вперёд и вниз, а не вверх
-          if (raised && behind && forward && down) return gap < LIMITS.stickReach ? 'strike' : 'throw';
+          // Верх замаха: рука поднята к голове и отведена назад, а не к животному.
+          const isTop = (q) => q.y < -now.torso.h * 0.4 && q.x * side < now.torso.w * 0.5;
+          // Быстрый бросок попадает всего в 3 кадра: рука сзади, над головой, впереди. Тогда верх — второй кадр.
+          const top = isTop(start) ? start : start.x * side < 0 && isTop(path[k + 1]) ? path[k + 1] : null;
+          if (!top) continue;
+          const forward = (end.x - top.x) * side > h * 0.3 && end.x * side > now.torso.w * 0.5 + h * 0.1;
+          const down = end.y > top.y - h * 0.03;                           // летит вперёд и вниз, а не вверх
+          if (forward && down) return gap < LIMITS.stickReach ? 'strike' : 'throw';
         }
       }
     }
@@ -242,20 +248,22 @@ export class Watcher {
     if (enoughHits(person, 'fallHits', down && close, time)) return true;
 
     const h = Math.max(box.h, standing?.h ?? 0);
-    if (animal.box.h < h * 0.2 || covered(box, animal.box) < 0.05) return false; // слишком мелкое или не дотянулось
+    if (animal.box.h < h * 0.2 || gapBetween(animal.box, box) > h * 0.1) return false; // слишком мелкое или ещё далеко
     const fullBody = person.feet.some(Boolean) || box.h > box.w * 2.2;
-    if (fullBody && Math.abs(animal.box.y + animal.box.h - box.y - box.h) > h * 0.4) return false; // пробежало ближе или дальше
+    if (fullBody && Math.abs(animal.box.y + animal.box.h - box.y - box.h) > Math.max(h * 0.4, animal.box.h * 0.9)) return false; // пробежало ближе или дальше
     // ИИ ищет животных несколько раз в секунду, поэтому одинаковые точки пропускаем.
     const path = animal.path.filter((p, i, all) => time - p.time < 1600 && (!i || distance(p, all[i - 1]) > 0));
     const end = path.at(-1), me = center(box);
     for (let k = 0; k < path.length - 2; k++) {
-      const start = path[k], then = person.track.find((t) => t.time >= start.time);
-      const moved = minus(end, start), mine = minus(me, then);
+      const start = path[k], then = person.track.find((t) => t.time >= start.time) ?? person.track.at(-1);
+      // Сдвиг камеры вычитаем: интересует, как двигались зверь и человек на самом деле.
+      const shift = minus(this.pan, start.pan), moved = minus(minus(end, start), shift), mine = minus(minus(me, then), shift);
       const own = Math.hypot(moved.x, moved.y), other = Math.hypot(mine.x, mine.y);
       const closer = (distance(start, then) - distance(end, me)) / h; // насколько сблизились
       const steps = path.slice(k + 1).map((q, j) => distance(q, path[k + j]));
-      const jumped = Math.max(...steps) > own * 0.75;                 // ИИ спутал двух животных
-      if (closer > LIMITS.attackDistance && closer / ((time - start.time) / 1000) > LIMITS.attackSpeed / this.sensitivity && own > other * 2 && !jumped) return true;
+      const sizes = path.slice(k).map((q) => q.h);
+      const jumped = Math.max(...steps) > Math.hypot(end.x - start.x, end.y - start.y) * 0.75 || Math.max(...sizes) > Math.min(...sizes) * 2; // ИИ спутал двух животных
+      if (closer > LIMITS.attackDistance && closer / ((time - start.time) / 1000) > LIMITS.attackSpeed / this.sensitivity && own > other * 2 && own > h * LIMITS.attackDistance && !jumped) return true;
     }
     return false;
   }
@@ -326,6 +334,11 @@ function isFarApart(person, animal) {
 // Расстояние от точки до рамки. Внутри рамки это 0.
 function gapTo(p, b) {
   return Math.hypot(Math.max(b.x - p.x, 0, p.x - b.x - b.w), Math.max(b.y - p.y, 0, p.y - b.y - b.h));
+}
+
+// Расстояние между двумя рамками. Если они касаются, это 0.
+export function gapBetween(a, b) {
+  return Math.hypot(Math.max(b.x - a.x - a.w, 0, a.x - b.x - b.w), Math.max(b.y - a.y - a.h, 0, a.y - b.y - b.h));
 }
 
 // Рука вытянута в сторону, поднята или опущена к животному, а не висит вдоль тела и не за спиной.

@@ -126,6 +126,7 @@ function loop() {
       searching = true;
       ready[searchTurn++ % ready.length][1].detect().catch(console.error).finally(() => { searching = false; });
     }
+    options.cameras = ready.length;
     const [key, cam] = ready[turn++ % ready.length];
     try { for (const { type } of cam.step(performance.now(), options)) alarm(key, cam, type); }
     catch (e) { console.error(e); }

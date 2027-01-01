@@ -1,9 +1,13 @@
 // Одна КАМЕРА на экране: видео, рамки поверх него и кнопки.
-import { Watcher, VIOLATIONS } from './rules.js';
-import { findObjects, findBodies } from './detector.js';
+import { Watcher, VIOLATIONS, gapBetween } from './rules.js';
+import { findObjects, findBodies, takeShot } from './detector.js';
 
 const COLORS = { visitor: '#3ddc97', staff: '#ffd52e', violation: '#ff3b4e' };
 const NAMES = { visitor: 'Посетитель', staff: 'Сотрудник' };
+
+// Очередь к нейросетям, одна на все камеры: поиск, руки, поиск, руки... Без неё кто-то один забирает всю мощность.
+let queue = Promise.resolve();
+const inTurn = (job) => (queue = queue.then(() => job(), () => job()));
 
 export class Camera {
   constructor(name, { file = false, onRemove }) {
@@ -16,6 +20,8 @@ export class Camera {
     this.clock = this.lastStep = 0; // часы камеры, на паузе они стоят
     this.counts = { visitor: 0, staff: 0, violation: 0, animal: 0 };
     this.alarming = false;
+    this.shots = [];     // кадры, которые ждут проверки рук
+    this.news = [];      // новые нарушения, о которых ещё не сообщили
 
     this.el = document.createElement('article');
     this.el.className = 'cam';
@@ -39,12 +45,16 @@ export class Camera {
   async detect() {
     const { video } = this;
     if (video.currentTime === this.lastDetected) return false; // пауза, кадр не изменился
+    // Не чаще 5–6 поисков в секунду: правилам этого хватает. Если работать без отдыха, ноутбук греется и сам замедляется вдвое.
+    const rest = 180 - (performance.now() - (this.searchedAt ?? 0));
+    if (rest > 0) await new Promise((done) => setTimeout(done, rest));
+    this.searchedAt = performance.now();
     this.lastDetected = video.currentTime;
-    this.found = { ...await findObjects(video, video.videoWidth, video.videoHeight, this.found, this.uniform), fresh: true };
+    this.found = { ...await inTurn(() => findObjects(video, video.videoWidth, video.videoHeight, this.found, this.uniform)), fresh: true };
     return true;
   }
 
-  // Быстрая часть: руки людей, правила и рамки. Возвращает новые нарушения.
+  // Быстрая часть: рисует рамки и следит, чтобы правила проверялись без остановки. Возвращает новые нарушения.
   step(now, options) {
     const { video, canvas, found } = this;
     const W = video.videoWidth, H = video.videoHeight;
@@ -52,18 +62,36 @@ export class Camera {
     // На паузе видео рамки и тревога остаются на экране: удобно объяснять судьям.
     if (!video.paused) this.clock += now - this.lastStep;
     this.lastStep = now;
-    let events = [];
-    if (found && video.currentTime !== this.lastFrame) {
+    const cams = options.cameras ?? 1; // чем больше камер, тем реже смотрим каждую
+    if (found && video.currentTime !== this.lastFrame && this.clock - (this.lastShot ?? -999) >= (this.alert ? 45 : 90) * cams) {
       this.lastFrame = video.currentTime;
+      this.lastShot = this.clock;
       const animals = found.animals.filter((a) => !a.hidden);
       if (this.marked) animals.push({ box: this.marked, label: 'Животное' });
-      const items = found.fresh ? found.items : []; // старые рамки предметов второй раз не считаем
-      found.fresh = false;
+      this.shots.push({ ...takeShot(video, W, H), found, animals, time: this.clock });
+      if (this.shots.length > 6 / cams) this.shots.shift(); // компьютер не успевает, самый старый кадр пропускаем
+    }
+    if (this.shots.length && !this.watching) {
       this.watcher.sensitivity = options.sensitivity;
-      events = this.watcher.update({ people: findBodies(video, W, H, found), animals, items, fence: this.fence }, this.clock);
+      this.watching = true;
+      this.#watch().catch(console.error).finally(() => { this.watching = false; });
     }
     this.#paint(this.clock, options.points);
-    return events;
+    return this.news.splice(0);
+  }
+
+  // Руки людей и правила: сразу для всех накопленных кадров, по порядку.
+  async #watch() {
+    let shots;
+    const bodies = await inTurn(() => findBodies(shots = this.shots.splice(0)));
+    shots.forEach(({ found, animals, time }, i) => {
+      // Рука поднята или человек рядом со зверем: сейчас может быть удар, поэтому смотрим вдвое чаще.
+      this.alert = bodies[i].some((p) => p.torso && (p.hands.some((hand) => hand && hand.y < p.torso.y + p.torso.h * 0.2)
+        || animals.some((a) => gapBetween(a.box, p.box) < p.box.h * 0.3)));
+      const items = found.fresh ? found.items : []; // старые рамки предметов второй раз не считаем
+      found.fresh = false;
+      this.news.push(...this.watcher.update({ people: bodies[i], animals, items, fence: this.fence, pan: found.pan }, time));
+    });
   }
 
   // Нажатие на человека: он сотрудник. Запоминаем его одежду, чтобы узнать, когда он вернётся в кадр.
