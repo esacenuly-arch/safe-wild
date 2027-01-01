@@ -143,7 +143,7 @@ export async function findObjects(video, W, H, before, uniform) {
       const who = await whoIs(image, h.box);
       h.part = who.hand > 0.5; // видна только рука, всего человека в кадре нет
       if (who.plant > 0.7 && h.score < 0.7) continue;
-      if (h.score < 0.85 && !h.part && who.sure > (known ? 0.3 : 0.6)) {
+      if (h.score < 0.85 && !h.part && Math.max(...Object.values(who.names)) > (known ? 0.3 : 0.6)) { // уверенно назвала зверя, а не «кто-то тёмный»
         if (rival) rival.wasHuman = true; else beasts.push({ ...h, wasHuman: true });
         continue;
       }
@@ -166,8 +166,9 @@ export async function findObjects(video, W, H, before, uniform) {
       for (const k in who.names) votes[k] = (votes[k] ?? 0) + who.names[k];
     }
     // Куст, камень или пятно на экране, а не зверь. Находку помним, но не показываем.
-    const hidden = sure < (a.score < 0.4 ? 0.6 : 0.35);
-    animals.push({ box: a.box, label: bestName(votes, looks), votes, looks, checks, sure, hidden, wasHuman: a.wasHuman || (old?.wasHuman && a.score < 0.7) });
+    const label = bestName(votes, looks), part = (a.box.w * a.box.h) / (W * H); // какую часть кадра занимает
+    const hidden = sure < (a.score < 0.4 ? 0.6 : 0.35) || part < 0.002 || (part < 0.03 && a.score < 0.4 && label === 'Животное');
+    animals.push({ box: a.box, label, votes, looks, checks, sure, hidden, wasHuman: a.wasHuman || (old?.wasHuman && a.score < 0.7) });
   }
 
   return {

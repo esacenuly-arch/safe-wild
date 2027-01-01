@@ -175,7 +175,7 @@ function showCalm() {
   const bad = [...cameras.values()].filter((c) => c.alarming);
   document.body.classList.toggle('alarm', bad.length > 0);
   let text, cls = '';
-  if (bad.length) { text = `Нарушение: ${bad.map((c) => c.name).join(', ')}`; cls = 'bad'; }
+  if (bad.length) { text = `Тревога: ${bad.map((c) => c.name).join(', ')}`; cls = 'bad'; }
   else if (performance.now() < messageUntil) { text = message; cls = 'wait'; }
   else if (aiState === 'failed') { text = 'ИИ не загрузился. Проверьте интернет и обновите страницу.'; cls = 'bad'; }
   else if (!cameras.size) { text = 'ИИ готов. Подключите камеру'; cls = 'wait'; }

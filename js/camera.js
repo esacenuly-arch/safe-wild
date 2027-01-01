@@ -26,6 +26,7 @@ export class Camera {
     this.video = this.el.querySelector('video');
     this.canvas = this.el.querySelector('canvas');
     this.pen = this.canvas.getContext('2d');
+    this.file = file;
     if (file) { this.video.controls = true; this.video.loop = true; }
     this.el.querySelector('[data-a=remove]').onclick = onRemove;
     this.view.addEventListener('click', (e) => this.#choose(e), true);
@@ -93,6 +94,8 @@ export class Camera {
     const { pen, canvas } = this;
     const u = Math.max(canvas.width, canvas.height) / 1000; // толщина линий под размер видео
     pen.clearRect(0, 0, canvas.width, canvas.height);
+    // Кадр с телефона рисуем сами, в том же слое, что и рамки. Иначе после поворота телефона они расходятся.
+    if (!this.file) { pen.drawImage(this.video, 0, 0, canvas.width, canvas.height); this.video.style.opacity = 0; }
     const frame = (b, color, text, { fill = false, dash = false } = {}) => {
       pen.lineWidth = 4 * u; pen.strokeStyle = color;
       pen.setLineDash(dash ? [14 * u, 9 * u] : []);
@@ -108,7 +111,12 @@ export class Camera {
       pen.fillText(text, x + 10 * u, y + 24 * u);
     };
     if (this.fence) frame(this.fence, '#ecc272', 'Ограждение', { dash: true });
-    for (const a of this.watcher.animals) frame(a.box, '#8fc6ce', a.label);
+    let attack = false;
+    for (const a of this.watcher.animals) {
+      const wild = time < a.alarmUntil;
+      attack ||= wild;
+      frame(a.box, wild ? COLORS.violation : '#8fc6ce', wild ? VIOLATIONS[a.reason] : a.label, { fill: wild });
+    }
     for (const i of this.found?.items ?? []) frame(i.box, '#e9f3f4', i.label);
     this.counts = { visitor: 0, staff: 0, violation: 0, animal: this.watcher.animals.length };
     for (const p of this.watcher.people) {
@@ -118,7 +126,7 @@ export class Camera {
       frame(p.box, COLORS[s], s === 'violation' ? VIOLATIONS[p.reason] : NAMES[s] + (p.touching ? ' касается животного' : ''), { fill: true });
       if (points) for (const d of [...p.hands, ...p.feet]) if (d) { pen.fillStyle = '#fff'; pen.beginPath(); pen.arc(d.x, d.y, 7 * u, 0, 7); pen.fill(); }
     }
-    this.alarming = this.counts.violation > 0;
+    this.alarming = attack || this.counts.violation > 0;
     if (this.sketch) frame(this.sketch, '#ecc272', '', { dash: true });
     this.el.classList.toggle('violation', this.alarming);
   }

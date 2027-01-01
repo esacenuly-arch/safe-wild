@@ -10,6 +10,7 @@ export const VIOLATIONS = {
   intrusion: 'Проникновение',
   throw: 'Бросок',
   strike: 'Удар',
+  attack: 'Нападение животного',
 };
 
 // Числа, которые команда может подбирать по результатам испытаний.
@@ -19,6 +20,12 @@ export const LIMITS = {
   strikeDistance: 0.2, // рука должна пройти хотя бы столько ростов
   kickSpeed: 3,        // нога при обычной ходьбе тоже быстрая, поэтому порог выше
   kickDistance: 0.35,
+  swingSpeed: 1.1,     // замах из-за головы: скорость руки
+  swingDistance: 0.35, // и её путь
+  stickReach: 0.5,     // животное ближе этого к руке — удар палкой, дальше — бросок
+  throwRange: 6,       // дальше этого до животного не докинуть
+  attackSpeed: 1.3,    // животное несётся к человеку быстрее этого
+  attackDistance: 0.6, // и пробежало хотя бы столько
   depthGap: 0.3,       // насколько ниже ног человека стоит животное, чтобы считать его гораздо ближе к камере
   touchTime: 700,      // рука лежит на животном столько миллисекунд — это касание
   handReach: 0.22,     // предмет ближе этого к кисти считается «в руке»
@@ -79,10 +86,14 @@ export class Watcher {
 
     for (const person of this.people) {
       if (person.seenAt !== time) continue;
-      if (this.#isStriking(person, time)) alarm(person, 'strike');
+      const act = this.#isStriking(person, time) ? 'strike' : this.#swing(person, time);
+      if (act) alarm(person, act);
       person.touching = this.#isTouching(person, time);
       // Сотруднику по работе можно заходить к животным.
       if (seen.fence && !person.staff && this.#isIntruding(person, seen.fence, time)) alarm(person, 'intrusion');
+    }
+    for (const animal of this.animals) {
+      if (animal.seenAt === time && this.people.some((p) => p.seenAt === time && this.#isAttacking(animal, p, time))) alarm(animal, 'attack');
     }
     this.#checkItems(seen.items, time, alarm);
     return events;
@@ -101,15 +112,19 @@ export class Watcher {
   }
 
   #rememberAnimals(found, time) {
-    const old = this.animals;
+    const old = this.animals, used = new Set();
     this.animals = found.map((a) => {
-      const before = old.find((o) => sameAnimal(o, a));
+      // Ищем этого зверя среди прошлых: самого близкого и ещё не занятого.
+      const near = (o) => distance(center(o.box), center(a.box));
+      const before = old.filter((o) => !used.has(o) && near(o) < Math.max(o.box.w, o.box.h, a.box.w, a.box.h) * (1 + 3 * sinceMoved(o, time)))
+        .sort((x, y) => near(x) - near(y))[0];
+      if (before) used.add(before);
       const path = [...(before?.path ?? []), { time, ...center(a.box) }].filter((p) => time - p.time < 2000);
-      return { ...a, seenAt: time, path };
+      return { ...a, seenAt: time, path, alarmUntil: before?.alarmUntil ?? 0, reason: before?.reason ?? null };
     });
     // Животное могли заслонить — помним его ещё немного.
     for (const o of old) {
-      const replaced = this.animals.some((a) => sameAnimal(a, o));
+      const replaced = used.has(o) || this.animals.some((a) => sameAnimal(a, o));
       if (!replaced && time - o.seenAt < LIMITS.memory) this.animals.push(o);
     }
   }
@@ -125,11 +140,12 @@ export class Watcher {
         if (score > bestScore) { best = p; bestScore = score; }
       }
       if (!best) {
-        best = { id: this.nextId++, vest: 0, staff: false, limbs: [], alarmUntil: 0, reason: null, itemHits: [], fenceHits: [] };
+        best = { id: this.nextId++, vest: 0, staff: false, limbs: [], alarmUntil: 0, reason: null, itemHits: [], fenceHits: [], fallHits: [], track: [] };
         this.people.push(best);
       }
       free.delete(best);
       best.box = f.box;
+      best.track = [...best.track, { time, w: f.box.w, h: f.box.h, ...center(f.box) }].filter((t) => time - t.time < 2000);
       best.hands = f.hands;
       best.feet = f.feet;
       best.seenAt = time;
@@ -180,6 +196,66 @@ export class Watcher {
           if (straight && smooth && aimed) return true;
         }
       }
+    }
+    return false;
+  }
+
+  // БРОСОК и УДАР ПАЛКОЙ: замах из-за головы в сторону животного. Камень мелкий, ИИ его не видит, поэтому смотрим на руку.
+  // Возвращает 'throw', 'strike' или null.
+  #swing(person, time) {
+    const now = person.limbs.at(-1), { h } = person.box;
+    if (!now.torso) return null;
+    const body = center(now.torso);
+    for (const animal of this.animals) {
+      const side = Math.sign(center(animal.box).x - body.x); // с какой стороны животное: 1 справа, -1 слева
+      if (Math.abs(center(animal.box).x - body.x) < h * 0.4 || isFarApart(person, animal)) continue;
+      for (const i of [0, 1]) {
+        if (!now.points[i]) continue;
+        const gap = gapTo(now.points[i], animal.box) / h;
+        if (gap > LIMITS.throwRange) continue;
+        const path = person.limbs.filter((l) => time - l.time <= 550 && l.points[i] && l.torso && Math.abs(Math.log(l.torso.h / now.torso.h)) < 0.35)
+          .map((l) => ({ time: l.time, ...minus(l.points[i], center(l.torso)) }));
+        const end = path.at(-1);
+        for (let k = 0; k < path.length - 2; k++) {
+          const start = path[k], dt = (time - start.time) / 1000, move = distance(start, end) / h;
+          if (dt < 0.1 || move < LIMITS.swingDistance || move / dt < LIMITS.swingSpeed / this.sensitivity) continue;
+          const steps = path.slice(k + 1).map((q, j) => distance(q, path[k + j]) / h);
+          if (steps.reduce((a, b) => a + b, 0) > move * 1.8 || Math.max(...steps) > move * 0.85) continue; // дрожит или прыгнула
+          const raised = start.y < -now.torso.h * 0.4;                     // рука поднята к голове
+          const behind = start.x * side < now.torso.w * 0.5;               // и отведена назад, а не к животному
+          const forward = (end.x - start.x) * side > h * 0.3 && end.x * side > now.torso.w * 0.5 + h * 0.1;
+          const down = end.y > start.y - h * 0.03;                         // летит вперёд и вниз, а не вверх
+          if (raised && behind && forward && down) return gap < LIMITS.stickReach ? 'strike' : 'throw';
+        }
+      }
+    }
+    return null;
+  }
+
+  // НАПАДЕНИЕ ЖИВОТНОГО: зверь быстро налетел на человека, или человек упал рядом с ним.
+  #isAttacking(animal, person, time) {
+    const { box } = person;
+    const standing = person.track.filter((t) => t.h > t.w * 1.6).at(-1);
+    // Человек недавно стоял, а теперь лежит, и зверь прямо на нём.
+    const down = !!standing && box.w > box.h * 1.3 && box.h < standing.h * 0.6;
+    const close = covered(box, animal.box) > 0.3 || covered(animal.box, box) > 0.3;
+    if (enoughHits(person, 'fallHits', down && close, time)) return true;
+
+    const h = Math.max(box.h, standing?.h ?? 0);
+    if (animal.box.h < h * 0.2 || covered(box, animal.box) < 0.05) return false; // слишком мелкое или не дотянулось
+    const fullBody = person.feet.some(Boolean) || box.h > box.w * 2.2;
+    if (fullBody && Math.abs(animal.box.y + animal.box.h - box.y - box.h) > h * 0.4) return false; // пробежало ближе или дальше
+    // ИИ ищет животных несколько раз в секунду, поэтому одинаковые точки пропускаем.
+    const path = animal.path.filter((p, i, all) => time - p.time < 1600 && (!i || distance(p, all[i - 1]) > 0));
+    const end = path.at(-1), me = center(box);
+    for (let k = 0; k < path.length - 2; k++) {
+      const start = path[k], then = person.track.find((t) => t.time >= start.time);
+      const moved = minus(end, start), mine = minus(me, then);
+      const own = Math.hypot(moved.x, moved.y), other = Math.hypot(mine.x, mine.y);
+      const closer = (distance(start, then) - distance(end, me)) / h; // насколько сблизились
+      const steps = path.slice(k + 1).map((q, j) => distance(q, path[k + j]));
+      const jumped = Math.max(...steps) > own * 0.75;                 // ИИ спутал двух животных
+      if (closer > LIMITS.attackDistance && closer / ((time - start.time) / 1000) > LIMITS.attackSpeed / this.sensitivity && own > other * 2 && !jumped) return true;
     }
     return false;
   }
@@ -247,6 +323,11 @@ function isFarApart(person, animal) {
   return animal.box.y + animal.box.h - (box.y + box.h) > box.h * LIMITS.depthGap;
 }
 
+// Расстояние от точки до рамки. Внутри рамки это 0.
+function gapTo(p, b) {
+  return Math.hypot(Math.max(b.x - p.x, 0, p.x - b.x - b.w), Math.max(b.y - p.y, 0, p.y - b.y - b.h));
+}
+
 // Рука вытянута в сторону, поднята или опущена к животному, а не висит вдоль тела и не за спиной.
 function isReaching(hand, torso, height) {
   const side = Math.max(torso.x - hand.x, hand.x - (torso.x + torso.w));
@@ -256,6 +337,13 @@ function isReaching(hand, torso, height) {
 // Животное то же самое, если его рамка сместилась не больше чем на свой размер.
 function sameAnimal(a, b) {
   return distance(center(a.box), center(b.box)) < Math.max(a.box.w, a.box.h);
+}
+
+// Сколько секунд (не больше половины) рамка зверя стоит на месте. На слабом компьютере ИИ ищет редко,
+// и бегущий зверь между двумя проверками успевает уйти далеко.
+function sinceMoved(animal, time) {
+  const last = animal.path.at(-1), first = animal.path.find((p, i, all) => all.slice(i).every((q) => q.x === last.x && q.y === last.y));
+  return Math.min(0.5, (time - first.time) / 1000);
 }
 
 // Где было животное в момент time.
